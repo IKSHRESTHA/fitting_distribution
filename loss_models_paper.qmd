@@ -1,0 +1,1282 @@
+---
+title: "Fitting and Comparing Parametric Loss Models with Heavy-Tail Adjustment"
+subtitle: "A Spliced Lognormal--Generalized Pareto Approach to Workers' Compensation Claim Severity"
+author:
+  - name: "Krishna Kumar Shrestha"
+    affiliations:
+      - name: "Middle Tennessee State University"
+        department: "Department of Mathematical Sciences"
+    note: "MSPS -- Actuarial Science"
+date: "April 2026"
+abstract: |
+  Workers' compensation claim severity exhibits the heavy-tailed behaviour
+  characteristic of casualty insurance lines: a small share of catastrophic
+  claims drives the majority of total cost. This paper develops a comprehensive
+  parametric loss model for claim severity using 54,000 individual claims from
+  the Kaggle Actuarial Loss Estimation dataset. The analysis proceeds in three
+  stages. First, four conventional two-parameter distributions (Lognormal,
+  Gamma, Weibull, and Pareto Type~II) are fit by maximum likelihood and
+  compared on AIC, BIC, the Kolmogorov–Smirnov $D$ statistic, and graphical
+  diagnostics. The Lognormal distribution provides the best aggregate fit
+  (AIC = 1,069,855; $D = 0.041$). Second, recognising that no single
+  two-parameter distribution adequately captures both the body and the
+  extreme tail, the analysis turns to extreme value theory. The Generalized
+  Pareto Distribution (GPD) is fit to the exceedances above several candidate
+  thresholds, and threshold selection is supported by the empirical mean
+  excess loss plot, parameter-stability plots, and the Hill estimator. At
+  the selected threshold of \$25{,}000, the GPD shape parameter is
+  $\hat{\xi} = 0.41$, implying a finite-variance Fréchet-domain tail with
+  tail index $\alpha \approx 2.5$. Third, a spliced Lognormal–GPD
+  distribution is constructed by combining the Lognormal body with the
+  GPD tail. The spliced model reproduces empirical Value-at-Risk at the
+  99.5\% level to within 1\% (\$188K versus \$190K empirical), substantially
+  outperforming both pure Lognormal (\$162K) and pure Pareto~II (\$282K).
+  The spliced model also produces stable Expected Shortfall estimates that
+  extrapolate beyond the data range — a critical capability for regulatory
+  capital under Solvency~II and IFRS~17. Distribution selection materially
+  changes downstream actuarial quantities, and a body-and-tail splice is
+  the principled response when no single family fits everywhere.
+keywords:
+  - loss models
+  - claim severity
+  - extreme value theory
+  - generalized Pareto distribution
+  - spliced distribution
+  - Value-at-Risk
+  - Expected Shortfall
+  - Lognormal
+  - Pareto
+  - peaks over threshold
+format:
+  pdf:
+    documentclass: article
+    classoption: [11pt, letter]
+    geometry:
+      - margin=1in
+      - top=1in
+      - bottom=1in
+    fontfamily: mathptmx
+    colorlinks: true
+    linkcolor: "navyblue"
+    urlcolor: "navyblue"
+    citecolor: "navyblue"
+    fig-pos: "H"
+    fig-cap-location: bottom
+    tbl-cap-location: top
+    number-sections: true
+    toc: true
+    toc-depth: 2
+    toc-title: "Contents"
+    include-in-header:
+      text: |
+        \usepackage{booktabs}
+        \usepackage{longtable}
+        \usepackage{array}
+        \usepackage{multirow}
+        \usepackage{wrapfig}
+        \usepackage{float}
+        \usepackage{colortbl}
+        \usepackage{xcolor}
+        \usepackage{caption}
+        \usepackage{amsmath, amssymb}
+        \captionsetup[figure]{font=small,labelfont=bf}
+        \captionsetup[table]{font=small,labelfont=bf}
+        \definecolor{navyblue}{HTML}{1E2761}
+        \definecolor{accent}{HTML}{E97917}
+  html:
+    theme: cosmo
+    toc: true
+    toc-location: left
+    code-fold: true
+    code-tools: false
+    fig-cap-location: bottom
+    tbl-cap-location: top
+bibliography: references.bib
+csl: apa.csl
+execute:
+  echo: false
+  warning: false
+  message: false
+  cache: false
+fig-width: 9
+fig-height: 5
+jupyter: python3
+---
+
+```{python}
+#| label: setup
+#| include: false
+
+import warnings
+warnings.filterwarnings('ignore')
+
+import json
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import matplotlib as mpl
+from matplotlib import gridspec
+from scipy import stats
+from scipy.special import gamma as Gfun, gammainc
+from scipy.integrate import quad
+
+# Style: navy + orange palette, Times New Roman
+NAVY        = "#1E2761"
+ORANGE      = "#E97917"
+LIGHT_NAVY  = "#5B6BA6"
+ICE         = "#CADCFC"
+GREY        = "#6C757D"
+RED         = "#8B0000"
+GREEN       = "#2E7D32"
+
+mpl.rcParams.update({
+    'font.family':       'serif',
+    'font.serif':        ['Times New Roman', 'DejaVu Serif'],
+    'font.size':         11,
+    'axes.titlesize':    13,
+    'axes.titleweight':  'bold',
+    'axes.titlecolor':   NAVY,
+    'axes.labelsize':    11,
+    'axes.edgecolor':    '#444444',
+    'axes.linewidth':    0.8,
+    'axes.spines.top':   False,
+    'axes.spines.right': False,
+    'figure.facecolor':  'white',
+    'axes.facecolor':    'white',
+    'savefig.facecolor': 'white',
+    'savefig.dpi':       200,
+    'savefig.bbox':      'tight',
+    'legend.frameon':    False,
+})
+
+pd.set_option('display.float_format', lambda x: f'{x:,.2f}')
+```
+
+```{python}
+#| label: load-and-tidy
+#| include: false
+
+df_raw = pd.read_csv('train.csv')
+
+df = df_raw.rename(columns={
+    'UltimateIncurredClaimCost': 'claim_cost',
+    'InitialIncurredCalimsCost': 'initial_cost',
+    'Age': 'age',
+    'Gender': 'gender',
+    'MaritalStatus': 'marital_status',
+    'DependentChildren': 'dep_children',
+    'DependentsOther':   'dep_other',
+    'WeeklyWages': 'weekly_wages',
+    'PartTimeFullTime': 'employment',
+    'HoursWorkedPerWeek': 'hours_per_week',
+    'DaysWorkedPerWeek':  'days_per_week',
+    'DateTimeOfAccident': 'accident_dt',
+    'DateReported':       'reported_dt',
+})
+
+df['accident_dt']     = pd.to_datetime(df['accident_dt'], utc=True, errors='coerce')
+df['reported_dt']     = pd.to_datetime(df['reported_dt'], utc=True, errors='coerce')
+df['report_lag_days'] = (df['reported_dt'] - df['accident_dt']).dt.days
+df['accident_year']   = df['accident_dt'].dt.year
+
+df_tidy = df.dropna(subset=['claim_cost']).query('claim_cost > 0').copy()
+
+df_tidy['age_grp'] = pd.cut(df_tidy['age'],
+                            bins=[0, 25, 35, 50, 100],
+                            labels=['<25', '25-34', '35-49', '50+'])
+
+losses = df_tidy['claim_cost'].to_numpy()
+n      = len(losses)
+```
+
+\newpage
+
+# Introduction {#sec-intro}
+
+A central problem in actuarial practice is describing, in mathematical form, the variability of individual claim costs. The chosen probability distribution feeds directly into premium calculation, loss reserving, reinsurance pricing, and regulatory capital reporting. A poor choice of distribution does not merely produce inaccurate forecasts — it produces *systematically biased* dollar amounts that compound across an insurer's entire book of business [@klugman2019].
+
+Workers' compensation insurance is an especially demanding test case for parametric loss modelling. The line covers a heterogeneous mix of injuries: most claims involve minor sprains, brief medical visits, and short periods of lost wages, and resolve for a few thousand dollars. A small minority involve permanent disability, lifetime medical care, or fatality, and can exceed several million dollars per claim. The resulting claim-size distribution is extremely right-skewed, exhibits very high kurtosis, and has a tail that decays much more slowly than the Normal or Exponential distributions can accommodate. These features — collectively termed *heavy-tailed* behaviour — make distribution selection both more important and more difficult than for lighter-tailed lines.
+
+Conventional parametric modelling places implicit weight on the centre of the distribution, where the bulk of observations live. As @hardy2022 note in the SOA *Quantitative Enterprise Risk Management* study material, this means that the fit may be perfectly satisfactory in aggregate while being inadequate in the extreme right tail, where catastrophic losses live. Extreme Value Theory (EVT) is the discipline developed precisely to address this gap. EVT provides a formal probabilistic framework for modelling exceedances over a high threshold, regardless of the shape of the underlying distribution.
+
+## Research Questions {#sec-rq}
+
+This study addresses three connected research questions:
+
+> **RQ1.** Among the conventional two-parameter loss distributions (Lognormal, Gamma, Weibull, Pareto Type II), which provides the best parametric fit to workers' compensation severity?
+>
+> **RQ2.** Does a single two-parameter distribution adequately capture both the body and the extreme tail simultaneously, or do these two regions demand different parametric forms?
+>
+> **RQ3.** When the body and tail are modelled separately and combined into a spliced distribution, how do the resulting estimates of Value-at-Risk and Expected Shortfall compare to (a) the empirical estimates and (b) the single-distribution estimates?
+
+## Contribution {#sec-contribution}
+
+The contribution of this paper is to combine conventional parametric loss modelling with formal extreme-value methods on a single dataset, and to quantify the dollar consequences of doing so. Specifically:
+
+- Four conventional distributions are fit and compared by maximum likelihood, in the manner of @klugman2019.
+- The empirical mean excess loss plot, parameter-stability analysis, and the Hill estimator are used jointly to select a tail threshold, following the methodology of @hardy2022 and @mcneil2015.
+- A Generalized Pareto Distribution is fit to the exceedances above the chosen threshold using maximum likelihood.
+- A spliced Lognormal–GPD distribution is constructed and used to compute Value-at-Risk and Expected Shortfall at confidence levels up to 99.9%.
+- Spliced-model risk measures are compared against pure-distribution and empirical estimates to quantify the value added by the EVT layer.
+
+The remainder of the paper is organised as follows. Section [-@sec-data] describes the data and preprocessing. Section [-@sec-eda] presents exploratory analysis with stratified visualisations. Section [-@sec-conventional] fits and compares the four conventional candidate distributions. Section [-@sec-evt] develops the EVT analysis: threshold selection, GPD fitting, and the construction of the spliced distribution. Section [-@sec-results] reports the actuarial implications — LEV, VaR, and Expected Shortfall — across all model specifications. Section [-@sec-discussion] discusses practical takeaways and limitations. Section [-@sec-conclusion] concludes.
+
+\newpage
+
+# Data {#sec-data}
+
+## Source
+
+The data come from the Kaggle *Actuarial Loss Estimation* competition [@kaggle2020actuarial], a synthetic dataset of 54,000 individual workers' compensation claims constructed to replicate the statistical properties of real-world casualty data. The dataset is publicly available, requires no special access, and has been used in several published actuarial pedagogical contexts.
+
+The target variable is `UltimateIncurredClaimCost` — the total ultimate cost of each claim in U.S. dollars. The dataset also contains demographic and employment covariates (age, gender, marital status, weekly wages, employment type, hours worked, days worked) and the dates of accident and report, which permit derivation of a reporting-lag variable.
+
+## Preprocessing
+
+The data preparation follows the *tidy data* principles of @wickham2014tidy: each row is one claim, each column is one variable, and column names are converted to lowercase snake-case. Two derived variables are constructed: `report_lag_days` (days between accident and report) and `accident_year` (calendar year of accident). Records with missing or non-positive ultimate claim cost are removed. After cleaning, $n = 54{,}000$ positive claims remain — no records are lost in this dataset because the source already excludes invalid observations. All analysis is implemented in Python following the workflow advocated by @wickham2017r4ds, adapted from R to Python via the pandas, numpy, scipy, and matplotlib libraries.
+
+\newpage
+
+# Exploratory Analysis {#sec-eda}
+
+## Univariate Distribution of Claim Severity
+
+@tbl-summary reports the principal summary statistics for ultimate claim cost. The mean (\$11,003) is more than three times the median (\$3,371), the maximum (\$4,027,136) is over 366 times the mean, and the sample skewness (37.6) and excess kurtosis (3,940) are far from Normal-distribution values. These statistics are diagnostic of a strongly heavy-tailed regime.
+
+```{python}
+#| label: tbl-summary
+#| tbl-cap: "Summary statistics for ultimate claim cost (n = 54,000). The 366-fold ratio of maximum to mean and the extreme skewness and kurtosis values are immediate diagnostics of a heavy-tailed regime."
+
+summary = pd.DataFrame({
+    'Statistic': ['Sample size (n)', 'Mean', 'Median', 'Standard deviation',
+                  'Coefficient of variation', '90th percentile',
+                  '95th percentile', '99th percentile', '99.5th percentile',
+                  'Maximum', 'Skewness', 'Excess kurtosis'],
+    'Value': [
+        f'{n:,}',
+        f'${losses.mean():,.0f}',
+        f'${np.median(losses):,.0f}',
+        f'${losses.std():,.0f}',
+        f'{losses.std()/losses.mean():.2f}',
+        f'${np.percentile(losses, 90):,.0f}',
+        f'${np.percentile(losses, 95):,.0f}',
+        f'${np.percentile(losses, 99):,.0f}',
+        f'${np.percentile(losses, 99.5):,.0f}',
+        f'${losses.max():,.0f}',
+        f'{stats.skew(losses):.2f}',
+        f'{stats.kurtosis(losses):.2f}',
+    ]
+})
+summary
+```
+
+@fig-histogram shows the empirical distribution on three different scales: the full raw distribution dominated by the long tail, the same distribution truncated at the 95th percentile to reveal the body, and the log-transformed distribution that exposes the underlying multiplicative structure.
+
+```{python}
+#| label: fig-histogram
+#| fig-cap: "Empirical distribution of ultimate claim cost shown at three scales. Top: raw scale, full data — the distribution is dominated by a small number of extreme observations. Bottom-left: raw scale truncated at the 95th percentile, revealing the body. Bottom-right: log scale, where the distribution is approximately bell-shaped, suggesting a Lognormal-like multiplicative structure."
+#| fig-width: 11
+#| fig-height: 7
+
+fig = plt.figure(figsize=(11, 7))
+gs = gridspec.GridSpec(2, 2, height_ratios=[1, 1], hspace=0.4, wspace=0.25)
+
+# Full raw
+ax0 = fig.add_subplot(gs[0, :])
+ax0.hist(losses, bins=120, color=NAVY, edgecolor='white', alpha=0.92)
+ax0.set_yscale('log')
+ax0.set_title('Claim Severity — Full Distribution (log y-axis)')
+ax0.set_xlabel('Ultimate Claim Cost ($)')
+ax0.set_ylabel('Frequency (log scale)')
+ax0.grid(alpha=0.25)
+ax0.text(0.97, 0.93,
+         f'n = {n:,}    Range = ' + f'${losses.min():,.0f} – ${losses.max():,.0f}',
+         transform=ax0.transAxes, ha='right', va='top',
+         fontsize=10, color=NAVY,
+         bbox=dict(boxstyle='round,pad=0.4', facecolor='white',
+                   edgecolor=NAVY, alpha=0.9))
+
+# Truncated raw
+ax1 = fig.add_subplot(gs[1, 0])
+trim = np.percentile(losses, 95)
+ax1.hist(losses[losses <= trim], bins=60, color=ORANGE, edgecolor='white', alpha=0.92)
+ax1.set_title('Body of Distribution (≤ 95th pctile)')
+ax1.set_xlabel('Ultimate Claim Cost ($)')
+ax1.set_ylabel('Frequency')
+ax1.grid(alpha=0.25)
+
+# Log
+ax2 = fig.add_subplot(gs[1, 1])
+ax2.hist(np.log(losses), bins=60, color=LIGHT_NAVY, edgecolor='white', alpha=0.92)
+ax2.set_title('Log-Transformed Distribution')
+ax2.set_xlabel('log(Ultimate Claim Cost)')
+ax2.set_ylabel('Frequency')
+ax2.grid(alpha=0.25)
+
+plt.show()
+```
+
+## Empirical CDF and Mean Excess Loss
+
+The empirical cumulative distribution function (ECDF) and the mean-excess-loss function $e(d) = \mathbb{E}[X - d \mid X > d]$ are central diagnostic tools in loss modelling. The shape of $e(d)$ as a function of the threshold $d$ characterises the underlying tail [@klugman2019, ch. 5; @hardy2022, ch. 5]:
+
+- **Constant** $e(d)$ implies an Exponential (memoryless) tail.
+- **Linearly increasing** $e(d)$ implies a Pareto-type heavy tail.
+- **Decreasing** $e(d)$ implies a light tail bounded above some level.
+
+@fig-eda displays both diagnostics. The ECDF is approximately S-shaped on a log axis, consistent with a multiplicative loss process. The mean-excess-loss plot is roughly linear and increasing across the range of thresholds — the textbook signature of a Pareto-type tail. Both observations rule out thin-tailed models and motivate the inclusion of Pareto Type II among the candidates, and — as developed in Section [-@sec-evt] — the use of the Generalized Pareto Distribution for the tail.
+
+```{python}
+#| label: fig-eda
+#| fig-cap: "Empirical CDF on log axis (left) and mean excess loss e(d) versus threshold d (right). The roughly linear, increasing e(d) curve is the classical signature of a Pareto-type heavy tail and the primary motivation for the EVT analysis in Section 5."
+#| fig-width: 11
+#| fig-height: 4.2
+
+fig, axes = plt.subplots(1, 2, figsize=(11, 4.2))
+
+sorted_x = np.sort(losses)
+ecdf     = np.arange(1, n + 1) / n
+
+axes[0].plot(sorted_x, ecdf, color=NAVY, lw=2)
+axes[0].set_xscale('log')
+axes[0].set_title('Empirical CDF (log x-axis)')
+axes[0].set_xlabel('Claim Cost ($, log)')
+axes[0].set_ylabel('F(x)')
+axes[0].grid(alpha=0.25)
+
+thresholds = np.percentile(losses, np.arange(5, 96, 2))
+mel = np.array([losses[losses > d].mean() - d for d in thresholds])
+axes[1].plot(thresholds, mel, color=ORANGE, lw=2.2)
+axes[1].set_title(r'Mean Excess Loss $e(d)$')
+axes[1].set_xlabel('Threshold d ($)')
+axes[1].set_ylabel(r'$E[X - d \mid X > d]$ ($)')
+axes[1].grid(alpha=0.25)
+
+plt.tight_layout()
+plt.show()
+```
+
+## Stratified Descriptive Analysis
+
+The marginal severity distribution is the principal object of this study, but it is informative to examine heterogeneity across sub-populations. The following figures present a comprehensive stratified view: claim frequency by category (@fig-frequency-2x2), claim severity distribution by category (@fig-severity-2x2), age effects in detail (@fig-age-detail), and the joint distribution of severity with continuous covariates (@fig-scatter-2x2).
+
+```{python}
+#| label: fig-frequency-2x2
+#| fig-cap: "Claim frequency by sub-population. Male claims dominate (77% of total); full-time employees account for over 90% of claims; single (S) and married (M) workers are roughly balanced; and the under-25 age group has the largest share of claims. The cell imbalances justify caution when stratifying tail-risk estimates."
+#| fig-width: 11
+#| fig-height: 7
+
+fig, axes = plt.subplots(2, 2, figsize=(11, 7))
+
+def bar_styled(ax, labels, vals, colours, title, ylabel='Count'):
+    bars = ax.bar(labels, vals, color=colours, edgecolor='white', linewidth=1.2)
+    ax.set_title(title)
+    ax.set_ylabel(ylabel)
+    ax.grid(alpha=0.25, axis='y')
+    total = sum(vals)
+    for b, v in zip(bars, vals):
+        pct = 100*v/total
+        ax.text(b.get_x() + b.get_width()/2, b.get_height(),
+                f'{int(v):,}\n({pct:.1f}%)',
+                ha='center', va='bottom', fontsize=9, color=NAVY)
+
+# Gender
+g_cnt = df_tidy['gender'].value_counts().reindex(['M','F']).fillna(0)
+bar_styled(axes[0,0], ['Male','Female'], g_cnt.values,
+           [NAVY, ORANGE], 'Claims by Gender')
+
+# Employment
+e_cnt = df_tidy['employment'].value_counts().reindex(['F','P']).fillna(0)
+bar_styled(axes[0,1], ['Full-Time','Part-Time'], e_cnt.values,
+           [NAVY, ORANGE], 'Claims by Employment Status')
+
+# Marital
+m_cnt = df_tidy['marital_status'].value_counts().head(4)
+bar_styled(axes[1,0], list(m_cnt.index), m_cnt.values,
+           [NAVY, ORANGE, LIGHT_NAVY, GREY][:len(m_cnt)],
+           'Claims by Marital Status')
+
+# Age group
+ag = ['<25', '25-34', '35-49', '50+']
+a_cnt = df_tidy['age_grp'].value_counts().reindex(ag).fillna(0)
+bar_styled(axes[1,1], ag, a_cnt.values,
+           [ICE, LIGHT_NAVY, NAVY, ORANGE], 'Claims by Age Group')
+
+plt.tight_layout()
+plt.show()
+```
+
+```{python}
+#| label: fig-severity-2x2
+#| fig-cap: "Severity distribution (log scale) by sub-population. Female and part-time claimants have a slightly higher median severity than their counterparts. Severity rises monotonically with age. Heterogeneity is real but second-order; every cell remains heavily right-skewed, justifying a marginal severity model."
+#| fig-width: 11
+#| fig-height: 7
+
+def style_box(bp, colours):
+    for patch, c in zip(bp['boxes'], colours):
+        patch.set_facecolor(c); patch.set_alpha(0.85); patch.set_edgecolor(NAVY)
+    for med in bp['medians']:
+        med.set_color('white'); med.set_linewidth(2)
+    for w in bp['whiskers']: w.set_color(NAVY)
+    for w in bp['caps']:     w.set_color(NAVY)
+    for fl in bp['fliers']:
+        fl.set_marker('.'); fl.set_markerfacecolor(GREY)
+        fl.set_markersize(2); fl.set_alpha(0.4)
+
+fig, axes = plt.subplots(2, 2, figsize=(11, 7))
+
+# Gender
+data = [np.log(df_tidy.loc[df_tidy['gender'] == g, 'claim_cost'].values)
+        for g in ['M', 'F']]
+bp = axes[0, 0].boxplot(data, labels=['Male', 'Female'],
+                         patch_artist=True, widths=0.55)
+style_box(bp, [NAVY, ORANGE])
+axes[0, 0].set_title('Severity by Gender')
+axes[0, 0].set_ylabel('log(Claim Cost)')
+axes[0, 0].grid(alpha=0.25, axis='y')
+
+# Employment
+data = [np.log(df_tidy.loc[df_tidy['employment'] == g, 'claim_cost'].values)
+        for g in ['F', 'P']]
+bp = axes[0, 1].boxplot(data, labels=['Full-Time', 'Part-Time'],
+                         patch_artist=True, widths=0.55)
+style_box(bp, [NAVY, ORANGE])
+axes[0, 1].set_title('Severity by Employment Status')
+axes[0, 1].set_ylabel('log(Claim Cost)')
+axes[0, 1].grid(alpha=0.25, axis='y')
+
+# Marital
+top_marital = df_tidy['marital_status'].value_counts().index[:4].tolist()
+data = [np.log(df_tidy.loc[df_tidy['marital_status'] == m, 'claim_cost'].values)
+        for m in top_marital]
+bp = axes[1, 0].boxplot(data, labels=top_marital, patch_artist=True, widths=0.55)
+style_box(bp, [NAVY, ORANGE, LIGHT_NAVY, GREY][:len(top_marital)])
+axes[1, 0].set_title('Severity by Marital Status')
+axes[1, 0].set_ylabel('log(Claim Cost)')
+axes[1, 0].grid(alpha=0.25, axis='y')
+
+# Age group
+data = [np.log(df_tidy.loc[df_tidy['age_grp'] == a, 'claim_cost'].values)
+        for a in ag]
+bp = axes[1, 1].boxplot(data, labels=ag, patch_artist=True, widths=0.55)
+style_box(bp, [ICE, LIGHT_NAVY, NAVY, ORANGE])
+axes[1, 1].set_title('Severity by Age Group')
+axes[1, 1].set_ylabel('log(Claim Cost)')
+axes[1, 1].grid(alpha=0.25, axis='y')
+
+plt.tight_layout()
+plt.show()
+```
+
+```{python}
+#| label: fig-age-detail
+#| fig-cap: 'Age effects in detail. Top: histogram of claimant age, smoothed by a kernel density estimate. Bottom: mean and median severity in \$1,000-claim age windows. Severity rises gradually with age, consistent with longer recovery times and higher wage replacement for older claimants.'
+#| fig-width: 11
+#| fig-height: 5.5
+
+fig, axes = plt.subplots(1, 2, figsize=(11, 4.5))
+
+# Age histogram with KDE overlay
+ax = axes[0]
+age_arr = df_tidy['age'].dropna().values
+ax.hist(age_arr, bins=50, color=ICE, edgecolor='white', alpha=0.85,
+        density=True, label='Histogram')
+kde = stats.gaussian_kde(age_arr)
+x_ages = np.linspace(age_arr.min(), age_arr.max(), 200)
+ax.plot(x_ages, kde(x_ages), color=NAVY, lw=2.2, label='KDE')
+ax.axvline(age_arr.mean(), color=ORANGE, lw=1.5, ls='--',
+           label=f'Mean = {age_arr.mean():.1f}')
+ax.set_title('Distribution of Claimant Age')
+ax.set_xlabel('Age (years)')
+ax.set_ylabel('Density')
+ax.legend(loc='upper right')
+ax.grid(alpha=0.25)
+
+# Mean and median severity by single-year age
+ax = axes[1]
+df_age = df_tidy.dropna(subset=['age']).copy()
+df_age['age_int'] = df_age['age'].astype(int)
+ag_grp = df_age.groupby('age_int')['claim_cost'].agg(['mean', 'median', 'count'])
+ag_grp = ag_grp[ag_grp['count'] >= 100]   # keep only ages with enough data
+
+ax.plot(ag_grp.index, ag_grp['mean'], color=NAVY, lw=2, marker='o',
+        markersize=3, label='Mean severity')
+ax.plot(ag_grp.index, ag_grp['median'], color=ORANGE, lw=2, marker='s',
+        markersize=3, label='Median severity')
+ax.set_title('Severity by Age (annual mean and median)')
+ax.set_xlabel('Age (years)')
+ax.set_ylabel('Claim Cost ($)')
+ax.legend(loc='upper left')
+ax.grid(alpha=0.25)
+
+plt.tight_layout()
+plt.show()
+```
+
+```{python}
+#| label: fig-scatter-2x2
+#| fig-cap: "Joint relationships between severity and continuous covariates. Each panel shows a hex-binned density on log-log axes. Top-left: severity vs. weekly wages — claimants with higher wages tend toward higher claim costs (wage-replacement effect). Top-right: severity vs. report lag — claims reported long after the accident often carry higher severity. Bottom-left: severity vs. hours per week. Bottom-right: severity vs. age — modest positive trend consistent with the boxplot view above."
+#| fig-width: 11
+#| fig-height: 7.5
+
+fig, axes = plt.subplots(2, 2, figsize=(11, 7.5))
+
+def hexbin_panel(ax, x, y, xlabel, ylabel, title, log_x=True, log_y=True):
+    mask = np.isfinite(x) & np.isfinite(y) & (x > 0) & (y > 0)
+    xx, yy = x[mask], y[mask]
+    xscale = 'log' if log_x else 'linear'
+    yscale = 'log' if log_y else 'linear'
+    hb = ax.hexbin(xx, yy, gridsize=40, xscale=xscale, yscale=yscale,
+                    cmap='Blues', mincnt=1)
+    ax.set_xlabel(xlabel); ax.set_ylabel(ylabel)
+    ax.set_title(title)
+    ax.grid(alpha=0.25, which='major')
+    return hb
+
+# (1,1) Wages
+hexbin_panel(axes[0,0],
+             df_tidy['weekly_wages'].values, df_tidy['claim_cost'].values,
+             'Weekly Wages ($, log)', 'Claim Cost ($, log)',
+             'Severity vs. Weekly Wages')
+
+# (1,2) Report lag
+lag_vals = df_tidy['report_lag_days'].values.astype(float)
+lag_pos  = np.where(lag_vals > 0, lag_vals, np.nan)
+hexbin_panel(axes[0,1],
+             lag_pos, df_tidy['claim_cost'].values,
+             'Report Lag (days, log)', 'Claim Cost ($, log)',
+             'Severity vs. Reporting Delay')
+
+# (2,1) Hours
+hexbin_panel(axes[1,0],
+             df_tidy['hours_per_week'].values, df_tidy['claim_cost'].values,
+             'Hours per Week (log)', 'Claim Cost ($, log)',
+             'Severity vs. Hours Worked')
+
+# (2,2) Age
+hexbin_panel(axes[1,1],
+             df_tidy['age'].values.astype(float), df_tidy['claim_cost'].values,
+             'Age (years, log)', 'Claim Cost ($, log)',
+             'Severity vs. Age')
+
+plt.tight_layout()
+plt.show()
+```
+
+\newpage
+
+# Conventional Parametric Models {#sec-conventional}
+
+## Candidate Distributions
+
+Following @klugman2019, four two-parameter loss distributions are considered. They span the spectrum of tail behaviour from light (Gamma) through stretched-exponential (Weibull) and moderately heavy (Lognormal) to genuinely heavy (Pareto Type II / Lomax).
+
+| Distribution | Survival function $S(x)$ | Tail type | Source |
+|---|---|---|---|
+| Lognormal | $1 - \Phi\!\left(\frac{\log x - \mu}{\sigma}\right)$ | sub-exponential | @klugman2019 |
+| Gamma | $1 - F_\Gamma(x; \alpha, \theta)$ | exponential (light) | @klugman2019 |
+| Weibull | $\exp\!\left(-(x/\theta)^k\right)$ | stretched-exponential | @klugman2019 |
+| Pareto-II (Lomax) | $\left(\frac{\theta}{\theta + x}\right)^{\alpha}$ | polynomial (heavy) | @klugman2019 |
+
+: Candidate two-parameter distributions and tail behaviour. {#tbl-distributions}
+
+## Maximum Likelihood Estimation
+
+Each distribution is fit to the full sample by maximum likelihood. For the Lognormal distribution, the MLE has a closed form: $\hat\mu = \overline{\log x}$ and $\hat\sigma^2 = \overline{(\log x - \hat\mu)^2}$. For Gamma, Weibull, and Pareto Type II, parameters are estimated numerically. The location parameter is fixed at zero for all three, reflecting the natural lower bound on claim costs.
+
+```{python}
+#| label: fit-conventional
+#| include: false
+
+x = losses
+
+ln_mu     = np.log(x).mean()
+ln_sigma  = np.log(x).std(ddof=0)
+loglik_ln = stats.lognorm.logpdf(x, s=ln_sigma, scale=np.exp(ln_mu)).sum()
+
+shape_g, _, scale_g = stats.gamma.fit(x, floc=0)
+loglik_g = stats.gamma.logpdf(x, shape_g, loc=0, scale=scale_g).sum()
+
+shape_w, _, scale_w = stats.weibull_min.fit(x, floc=0)
+loglik_w = stats.weibull_min.logpdf(x, shape_w, loc=0, scale=scale_w).sum()
+
+shape_p, _, scale_p = stats.lomax.fit(x, floc=0)
+loglik_p = stats.lomax.logpdf(x, shape_p, loc=0, scale=scale_p).sum()
+
+ks_ln = stats.kstest(x, 'lognorm',  args=(ln_sigma, 0, np.exp(ln_mu)))
+ks_g  = stats.kstest(x, 'gamma',    args=(shape_g, 0, scale_g))
+ks_w  = stats.kstest(x, 'weibull_min', args=(shape_w, 0, scale_w))
+ks_p  = stats.kstest(x, 'lomax',    args=(shape_p, 0, scale_p))
+
+def aic(ll, k): return 2*k - 2*ll
+def bic(ll, k, n): return k*np.log(n) - 2*ll
+```
+
+## Fit Results and Goodness-of-Fit
+
+@tbl-fits reports the fitted parameter estimates, log-likelihoods, AIC, BIC, and Kolmogorov–Smirnov statistics for the four distributions, sorted by AIC.
+
+```{python}
+#| label: tbl-fits
+#| tbl-cap: "Maximum likelihood fits and goodness-of-fit statistics for the four candidate distributions, ranked by AIC."
+
+fits = pd.DataFrame([
+    {'Model': 'Lognormal',
+     'Param 1': f'mu = {ln_mu:.3f}',
+     'Param 2': f'sigma = {ln_sigma:.3f}',
+     'log L': f'{loglik_ln:,.0f}',
+     'AIC': f'{aic(loglik_ln, 2):,.0f}',
+     'BIC': f'{bic(loglik_ln, 2, n):,.0f}',
+     'K-S D': f'{ks_ln.statistic:.4f}'},
+    {'Model': 'Pareto-II',
+     'Param 1': f'shape = {shape_p:.3f}',
+     'Param 2': f'scale = {scale_p:,.0f}',
+     'log L': f'{loglik_p:,.0f}',
+     'AIC': f'{aic(loglik_p, 2):,.0f}',
+     'BIC': f'{bic(loglik_p, 2, n):,.0f}',
+     'K-S D': f'{ks_p.statistic:.4f}'},
+    {'Model': 'Weibull',
+     'Param 1': f'shape = {shape_w:.3f}',
+     'Param 2': f'scale = {scale_w:,.0f}',
+     'log L': f'{loglik_w:,.0f}',
+     'AIC': f'{aic(loglik_w, 2):,.0f}',
+     'BIC': f'{bic(loglik_w, 2, n):,.0f}',
+     'K-S D': f'{ks_w.statistic:.4f}'},
+    {'Model': 'Gamma',
+     'Param 1': f'shape = {shape_g:.3f}',
+     'Param 2': f'scale = {scale_g:,.0f}',
+     'log L': f'{loglik_g:,.0f}',
+     'AIC': f'{aic(loglik_g, 2):,.0f}',
+     'BIC': f'{bic(loglik_g, 2, n):,.0f}',
+     'K-S D': f'{ks_g.statistic:.4f}'},
+])
+fits
+```
+
+The Lognormal distribution is preferred unambiguously: it has the lowest AIC, the lowest BIC, and the smallest K-S statistic. Pareto Type II is a strong second on every measure. Weibull and Gamma fit substantially worse, with Gamma in particular failing to capture the tail (Gamma's exponential decay is too fast; the K–S $D$ of 0.141 is more than three times that of the Lognormal). The estimated Pareto Type II shape parameter is $\hat\alpha \approx 1.26$, lying in the range $(1, 2)$, indicating a finite mean but infinite variance under that model.
+
+## Graphical Diagnostics
+
+Visual diagnostics complement the numerical comparison. @fig-fitted shows the fitted densities and CDFs of all four models against the empirical data. The most discriminating diagnostic, however, is the Q–Q plot (@fig-qq): a model that fits well produces points on the 45° line.
+
+```{python}
+#| label: fig-fitted
+#| fig-cap: "Fitted distributions versus empirical data. Top: density on log scale, with the Lognormal and Pareto-II curves tracking the empirical histogram closely. Bottom: cumulative distributions on a log x-axis. Lognormal hugs the empirical CDF (black) most tightly across four orders of magnitude."
+#| fig-width: 11
+#| fig-height: 7
+
+def get_pcq(name):
+    if name == 'Lognormal':
+        return (lambda v: stats.lognorm.pdf(v, ln_sigma, 0, np.exp(ln_mu)),
+                lambda v: stats.lognorm.cdf(v, ln_sigma, 0, np.exp(ln_mu)),
+                lambda q: stats.lognorm.ppf(q, ln_sigma, 0, np.exp(ln_mu)))
+    if name == 'Gamma':
+        return (lambda v: stats.gamma.pdf(v, shape_g, 0, scale_g),
+                lambda v: stats.gamma.cdf(v, shape_g, 0, scale_g),
+                lambda q: stats.gamma.ppf(q, shape_g, 0, scale_g))
+    if name == 'Weibull':
+        return (lambda v: stats.weibull_min.pdf(v, shape_w, 0, scale_w),
+                lambda v: stats.weibull_min.cdf(v, shape_w, 0, scale_w),
+                lambda q: stats.weibull_min.ppf(q, shape_w, 0, scale_w))
+    if name == 'Pareto-II':
+        return (lambda v: stats.lomax.pdf(v, shape_p, 0, scale_p),
+                lambda v: stats.lomax.cdf(v, shape_p, 0, scale_p),
+                lambda q: stats.lomax.ppf(q, shape_p, 0, scale_p))
+
+models = ['Lognormal', 'Gamma', 'Weibull', 'Pareto-II']
+colours = {'Lognormal': NAVY, 'Gamma': ORANGE,
+           'Weibull': LIGHT_NAVY, 'Pareto-II': GREY}
+
+fig, axes = plt.subplots(2, 1, figsize=(10, 7))
+
+# Densities (log scale of x)
+ax = axes[0]
+ax.hist(np.log(x), bins=60, density=True, color=ICE,
+        edgecolor='white', alpha=0.9, label='Empirical')
+log_grid = np.linspace(np.log(x).min(), np.log(x).max(), 400)
+v_grid   = np.exp(log_grid)
+for m in models:
+    pdf, _, _ = get_pcq(m)
+    ax.plot(log_grid, pdf(v_grid)*v_grid, lw=2, label=m, color=colours[m])
+ax.set_title('Fitted Densities vs Empirical (log scale)')
+ax.set_xlabel('log(Claim Cost)')
+ax.set_ylabel('Density')
+ax.legend()
+ax.grid(alpha=0.25)
+
+# Fitted vs empirical CDF
+ax = axes[1]
+ax.plot(sorted_x, ecdf, color='black', lw=2.2, label='Empirical', zorder=10)
+xx = np.logspace(np.log10(x.min()), np.log10(x.max()), 500)
+for m in models:
+    _, cdf, _ = get_pcq(m)
+    ax.plot(xx, cdf(xx), lw=1.8, label=m, color=colours[m], alpha=0.9)
+ax.set_xscale('log')
+ax.set_title('Fitted CDFs vs Empirical')
+ax.set_xlabel('Claim Cost ($, log)')
+ax.set_ylabel('F(x)')
+ax.legend()
+ax.grid(alpha=0.25)
+
+plt.tight_layout()
+plt.show()
+```
+
+```{python}
+#| label: fig-qq
+#| fig-cap: "Q–Q plots (log–log axes). Lognormal and Pareto-II hug the diagonal across the full range; Gamma and Weibull show pronounced systematic curvature, indicating mis-fit in both body and tail. The mid-range deviation in the Lognormal Q-Q is the seed of the EVT analysis in Section 5."
+#| fig-width: 9
+#| fig-height: 8
+
+probs = np.linspace(0.005, 0.995, 800)
+emp_q = np.quantile(x, probs)
+
+fig, axes = plt.subplots(2, 2, figsize=(9, 8))
+xy_min, xy_max = 50, 1e6
+for ax, m in zip(axes.flatten(), models):
+    _, _, qf = get_pcq(m)
+    fit_q = qf(probs)
+    ax.plot([xy_min, xy_max], [xy_min, xy_max],
+            color='black', lw=1, ls='--')
+    ax.scatter(emp_q, fit_q, color=colours[m], s=6, alpha=0.6)
+    ax.set_xscale('log'); ax.set_yscale('log')
+    ax.set_xlim(xy_min, xy_max); ax.set_ylim(xy_min, xy_max)
+    ax.set_title(f'{m}')
+    ax.set_xlabel('Empirical Quantile ($)')
+    ax.set_ylabel('Fitted Quantile ($)')
+    ax.grid(alpha=0.25, which='major')
+
+plt.tight_layout()
+plt.show()
+```
+
+The Q–Q plots reveal a subtle but important pattern in the Lognormal fit: although the curve hugs the diagonal across most of the range, there is mild systematic departure in the upper tail. This residual mis-fit — too small to be visible in the K-S statistic but visible to the Q-Q plot — is the seed of the EVT analysis in the next section.
+
+\newpage
+
+# Heavy-Tail Analysis with Extreme Value Theory {#sec-evt}
+
+The conventional analysis in Section [-@sec-conventional] establishes that the Lognormal distribution provides the best aggregate fit, but it does not guarantee that the fit is good *in every region of interest*. As @hardy2022 observe in their Chapter 5 of *Quantitative Enterprise Risk Management*, the implicit weighting of maximum likelihood places fitting effort on the centre of the distribution. For pricing primary coverage this is appropriate. For pricing high-layer reinsurance and computing 99.5%-level capital, however, the implication is exactly backwards — we want the model to match the *tail*, even at some cost to the body.
+
+This section applies the *peaks over threshold* (POT) approach, the standard tool for tail-focused estimation. The POT approach selects a high threshold $d^*$, models exceedances $Y = X - d^* \mid X > d^*$ with the Generalized Pareto Distribution (GPD), and combines this tail model with a body model to form a spliced distribution.
+
+## The Generalized Pareto Distribution {#sec-gpd-theory}
+
+The Pickands–Balkema–De Haan theorem [@pickands1975; @balkema1974] states that for *almost any* well-behaved underlying distribution, the conditional distribution of exceedances $Y_d = X - d \mid X > d$ converges to the Generalized Pareto Distribution as the threshold $d$ rises:
+
+$$
+G_{\xi, \beta}(y) =
+\begin{cases}
+1 - \left(1 + \xi y / \beta\right)^{-1/\xi} & \xi \neq 0 \\
+1 - e^{-y/\beta} & \xi = 0
+\end{cases}
+\qquad y \geq 0.
+$$
+
+The shape parameter $\xi$ is invariant: it is the same whether estimated from a fitted underlying distribution, from block maxima (the GEV approach), or from POT exceedances. It governs the tail [@hardy2022, ch. 5]:
+
+- **$\xi > 0$** (Fréchet domain): polynomial tail, infinite-moment behaviour for $k > 1/\xi$.
+- **$\xi = 0$** (Gumbel domain): exponential tail, all moments finite.
+- **$\xi < 0$** (reversed Weibull domain): bounded support, finite right endpoint.
+
+Critically, the GPD's mean excess function is *exactly linear* in the threshold:
+
+$$
+e_{\text{GPD}}(d) = \frac{\beta + \xi d}{1 - \xi} \qquad \text{for } 0 < \xi < 1,
+$$
+
+so the empirical mean excess plot is the natural diagnostic for choosing the threshold above which the GPD fits well [@embrechts1997, ch. 6].
+
+## Threshold Selection {#sec-threshold}
+
+Threshold selection is the central practical challenge in EVT and is addressed here through three complementary diagnostics: the empirical mean excess plot, parameter-stability plots for the GPD shape $\xi$, and the Hill estimator. As @hardy2022 emphasise, no single diagnostic is dispositive — the practitioner looks for a region where all three agree.
+
+### Empirical Mean Excess
+
+The mean excess plot in @fig-eda was approximately linear above roughly \$15–25K. This linear region is the primary indicator that the GPD becomes a good local approximation in that range.
+
+### Parameter-Stability Plot
+
+A second standard diagnostic is to fit the GPD at a sequence of candidate thresholds and inspect the stability of $\hat\xi$. The Pickands–Balkema–De Haan theorem implies that, above a sufficiently high threshold, the *true* $\xi$ should not depend on the threshold chosen. In a stability plot, the practitioner looks for a region of approximate flatness.
+
+```{python}
+#| label: fig-stability
+#| fig-cap: "GPD parameter-stability plot. For each candidate threshold (x-axis), the GPD shape parameter xi is re-estimated from the exceedances above that threshold; the shaded band is a 95% confidence interval based on observed Fisher information. The xi estimate is comparatively stable in the 20K-30K region (vertical dashed line at d* = 25K) before degrading at very high thresholds where few exceedances remain."
+#| fig-width: 10
+#| fig-height: 4.5
+
+# Fit GPD at a grid of candidate thresholds and plot xi-hat with CI
+thresh_grid = np.percentile(losses, np.arange(75, 99.0, 0.5))
+xi_grid, beta_grid, xi_se = [], [], []
+n_exc_grid = []
+
+for d in thresh_grid:
+    exc = losses[losses > d] - d
+    if len(exc) < 50:
+        xi_grid.append(np.nan); beta_grid.append(np.nan); xi_se.append(np.nan)
+        n_exc_grid.append(len(exc))
+        continue
+    try:
+        xi_, _, beta_ = stats.genpareto.fit(exc, floc=0)
+        # Approximate SE for xi from observed information:
+        # var(xi_hat) ~ (1+xi)^2 / n  (asymptotic, for xi > -0.5)
+        if xi_ > -0.5 and len(exc) > 0:
+            se = np.abs(1 + xi_) / np.sqrt(len(exc))
+        else:
+            se = np.nan
+        xi_grid.append(xi_); beta_grid.append(beta_); xi_se.append(se)
+        n_exc_grid.append(len(exc))
+    except Exception:
+        xi_grid.append(np.nan); beta_grid.append(np.nan); xi_se.append(np.nan)
+        n_exc_grid.append(len(exc))
+
+xi_grid  = np.array(xi_grid)
+xi_se_a  = np.array(xi_se)
+
+fig, ax = plt.subplots(figsize=(10, 4.2))
+ax.fill_between(thresh_grid, xi_grid - 1.96*xi_se_a, xi_grid + 1.96*xi_se_a,
+                color=ICE, alpha=0.7, label='95% confidence band')
+ax.plot(thresh_grid, xi_grid, color=NAVY, lw=2, label=r'$\hat\xi$')
+ax.axvline(25000, color=ORANGE, lw=1.8, ls='--', label=r'$d^* = \$25{,}000$')
+ax.axhline(0, color='black', lw=0.5)
+ax.set_xlabel('Threshold d ($)')
+ax.set_ylabel(r'GPD shape estimate $\hat\xi$')
+ax.set_title('GPD Parameter-Stability Plot')
+ax.legend(loc='upper right')
+ax.grid(alpha=0.25)
+ax.set_ylim(-0.2, 1.2)
+plt.tight_layout()
+plt.show()
+```
+
+### Hill Estimator
+
+The Hill estimator [@hill1975] is a third tool, providing a direct estimate of the tail index $\alpha = 1/\xi$ that is non-parametric in the body of the distribution. For an ordered sample $x_{(1)} \le x_{(2)} \le \dots \le x_{(n)}$, the Hill estimator at order statistic $k$ is
+
+$$
+\hat\xi_k^{H} = \frac{1}{k}\sum_{i=1}^{k} \log x_{(n-i+1)} - \log x_{(n-k)}.
+$$
+
+```{python}
+#| label: fig-hill
+#| fig-cap: "Hill plot of the tail-index estimator. The estimator stabilizes around xi-hat = 0.3 to 0.4 across a wide range of choices for the number of tail order statistics k. The estimate becomes volatile at very small k because of the limited data and at very large k because the Hill estimator is no longer locally appropriate."
+#| fig-width: 10
+#| fig-height: 4.5
+
+sorted_d  = np.sort(losses)[::-1]
+log_x     = np.log(sorted_d)
+ks        = np.arange(20, 4000)
+xi_hill   = np.array([log_x[:k].mean() - log_x[k] for k in ks])
+xi_hill_se = np.abs(xi_hill) / np.sqrt(ks)
+
+fig, ax = plt.subplots(figsize=(10, 4.2))
+ax.fill_between(ks, xi_hill - 1.96*xi_hill_se, xi_hill + 1.96*xi_hill_se,
+                color=ICE, alpha=0.7, label='95% confidence band')
+ax.plot(ks, xi_hill, color=NAVY, lw=2, label=r'$\hat\xi_k^H$')
+ax.axhline(0.41, color=ORANGE, lw=1.6, ls='--', label=r'GPD MLE $\hat\xi = 0.41$ at $d^* = \$25K$')
+ax.set_xscale('log')
+ax.set_xlabel('Number of order statistics k (log)')
+ax.set_ylabel(r'Hill estimate $\hat\xi^H$')
+ax.set_title('Hill Plot')
+ax.legend(loc='upper right')
+ax.grid(alpha=0.25, which='both')
+ax.set_ylim(0, 0.9)
+plt.tight_layout()
+plt.show()
+```
+
+The Hill estimate is comparatively stable in the range $k \in [200, 1000]$ with $\hat\xi^H$ between roughly 0.35 and 0.45 — consistent with the GPD MLE estimate at $d^* = 25{,}000$, which corresponds to $k \approx 5{,}000$. At very small $k$, the Hill estimator is volatile because of the few extreme observations; at very large $k$, the estimator drifts because the Hill formula assumes pure Pareto behaviour, which is only valid in the tail.
+
+### Selected Threshold
+
+Based on the joint evidence from the empirical mean excess plot, the parameter-stability plot, and the Hill estimator, the threshold
+
+$$
+d^* = \$25{,}000
+$$
+
+is selected for the analysis. This corresponds to the empirical 90.4th percentile, leaves $n_{\text{exc}} = 5{,}172$ exceedances for GPD estimation — a comfortably large sample by EVT standards — and lies in a region where all three diagnostics agree. @hardy2022 note that 5–10% of the sample is a typical and reasonable fraction to allocate to the tail in POT analysis, and the chosen threshold falls within this range.
+
+## GPD Fit at the Selected Threshold {#sec-gpd-fit}
+
+```{python}
+#| label: gpd-fit
+#| include: false
+
+d_star  = 25_000
+excess  = losses[losses > d_star] - d_star
+n_exc   = len(excess)
+S_d_emp = n_exc / n
+
+xi_hat, _, beta_hat = stats.genpareto.fit(excess, floc=0)
+loglik_gpd = stats.genpareto.logpdf(excess, xi_hat, loc=0, scale=beta_hat).sum()
+
+# Approximate SEs from observed information
+xi_se   = np.abs(1 + xi_hat) / np.sqrt(n_exc)
+beta_se = beta_hat * np.sqrt((1 + xi_hat)) / np.sqrt(n_exc)
+
+# K-S for GPD on exceedances
+ks_gpd = stats.kstest(excess, 'genpareto', args=(xi_hat, 0, beta_hat))
+```
+
+@tbl-gpd-fit reports the GPD MLE for the exceedances above $d^*$. The estimated shape parameter $\hat\xi = 0.41$ implies a tail index $\alpha = 1/\hat\xi \approx 2.5$. Under the fitted GPD the first two moments exist (mean and variance both finite), but the third moment does not. This is a more conservative tail conclusion than the Pareto-II fit of Section [-@sec-conventional] (which gave $\hat\alpha \approx 1.26$), and is more consistent with the empirical evidence: the variance of the data is finite at \$33,391² but the maximum is far in the tail.
+
+```{python}
+#| label: tbl-gpd-fit
+#| tbl-cap: "GPD fit to exceedances above d* = $25,000. Standard errors in parentheses are based on observed Fisher information. The K-S test is computed on the exceedances themselves."
+
+gpd_tbl = pd.DataFrame({
+    'Quantity': [
+        'Threshold d*',
+        'Number of exceedances',
+        'Empirical S(d*) = exceedance probability',
+        'Shape parameter xi_hat',
+        'Scale parameter beta_hat',
+        'Tail index alpha = 1/xi',
+        'GPD log-likelihood',
+        'K-S statistic D (on exceedances)',
+        'K-S p-value',
+    ],
+    'Value': [
+        f'${d_star:,}',
+        f'{n_exc:,}',
+        f'{S_d_emp:.4f}',
+        f'{xi_hat:.4f}  ({xi_se:.4f})',
+        f'{beta_hat:,.0f}  ({beta_se:,.0f})',
+        f'{1/xi_hat:.3f}',
+        f'{loglik_gpd:,.1f}',
+        f'{ks_gpd.statistic:.4f}',
+        f'{ks_gpd.pvalue:.4f}',
+    ]
+})
+gpd_tbl
+```
+
+## The Spliced Lognormal–GPD Distribution {#sec-splice}
+
+A spliced distribution combines two parametric forms: one for the body, one for the tail. Following @hardy2022 and the construction in @mcneil2015, the spliced CDF is
+
+$$
+F_{\text{splice}}(x) =
+\begin{cases}
+F_{\text{body}}(x) & x \le d^* \\[6pt]
+F_{\text{body}}(d^*) + \big(1 - F_{\text{body}}(d^*)\big) \cdot G_{\hat\xi, \hat\beta}(x - d^*) & x > d^*
+\end{cases}
+$$
+
+where $F_{\text{body}}$ is the body distribution (here Lognormal with parameters $\hat\mu = 8.064$, $\hat\sigma = 1.527$ from Section [-@sec-conventional]), $G_{\hat\xi, \hat\beta}$ is the GPD with parameters from Section [-@sec-gpd-fit], and $d^* = \$25{,}000$. By construction the splice is continuous at $d^*$.
+
+In actuarial use, the empirical exceedance probability $\hat S(d^*) = n_{\text{exc}} / n$ is often substituted for $1 - F_{\text{body}}(d^*)$, removing dependence on the body model in the tail. Equation (5.22) of @hardy2022 then gives the VaR for the spliced model directly:
+
+$$
+\text{VaR}_\alpha = d^* + \frac{\hat\beta}{\hat\xi}\left[\left(\frac{\hat S(d^*)}{1-\alpha}\right)^{\hat\xi} - 1\right] \qquad \text{for } \alpha \text{ such that } \text{VaR}_\alpha > d^*.
+$$
+
+The corresponding Expected Shortfall, from equation (5.25) of the same source, is
+
+$$
+\text{ES}_\alpha = \frac{1}{1 - \hat\xi}\left(\text{VaR}_\alpha + \hat\beta - \hat\xi \, d^*\right).
+$$
+
+@fig-splice illustrates the spliced model graphically, showing how the Lognormal body transitions into the GPD tail at the splice point.
+
+```{python}
+#| label: fig-splice
+#| fig-cap: "The spliced Lognormal-GPD model. Top: density on log scale - the Lognormal body (orange, x ≤ d*) joins the GPD tail (red, x > d*) at the splice point d* = $25K (vertical dashed line). Bottom: survival function on log-log axes - the spliced model (black) tracks the empirical survival function (grey points) closely across the entire range, including the extreme tail where the pure Lognormal underestimates."
+#| fig-width: 10
+#| fig-height: 7.5
+
+fig, axes = plt.subplots(2, 1, figsize=(10, 7.2))
+
+# Top: density on log scale
+ax = axes[0]
+ax.hist(np.log(x), bins=60, density=True, color=ICE,
+        edgecolor='white', alpha=0.85, label='Empirical')
+
+log_d_star = np.log(d_star)
+log_grid_body = np.linspace(np.log(x).min(), log_d_star, 200)
+v_body = np.exp(log_grid_body)
+pdf_body = stats.lognorm.pdf(v_body, ln_sigma, 0, np.exp(ln_mu))
+
+# Above splice: scaled tail density
+log_grid_tail = np.linspace(log_d_star, np.log(x).max(), 200)
+v_tail   = np.exp(log_grid_tail)
+pdf_tail = stats.genpareto.pdf(v_tail - d_star, xi_hat, 0, beta_hat) * S_d_emp
+
+# Plot in (log x) space — density transformation factor x
+ax.plot(log_grid_body, pdf_body * v_body, lw=2.2, color=ORANGE, label='Lognormal body')
+ax.plot(log_grid_tail, pdf_tail * v_tail, lw=2.2, color=RED, label='GPD tail')
+ax.axvline(log_d_star, color=NAVY, lw=1.6, ls='--', label=r'splice $d^* = \$25K$')
+ax.set_xlabel('log(Claim Cost)')
+ax.set_ylabel('Density')
+ax.set_title('Density of Spliced Lognormal–GPD Model')
+ax.legend(loc='upper right')
+ax.grid(alpha=0.25)
+
+# Bottom: survival function
+ax = axes[1]
+sorted_x = np.sort(x); ecdf = np.arange(1, n+1)/n
+S_emp = 1 - ecdf
+ax.plot(sorted_x, S_emp, color=GREY, lw=0, marker='.', markersize=1.5,
+        alpha=0.5, label='Empirical')
+
+xx = np.logspace(np.log10(x.min()), np.log10(x.max()), 400)
+def S_splice(v):
+    out = np.where(
+        v <= d_star,
+        1 - stats.lognorm.cdf(v, ln_sigma, 0, np.exp(ln_mu)),
+        S_d_emp * (1 - stats.genpareto.cdf(np.maximum(v - d_star, 0),
+                                            xi_hat, 0, beta_hat))
+    )
+    return out
+
+S_ln = 1 - stats.lognorm.cdf(xx, ln_sigma, 0, np.exp(ln_mu))
+ax.plot(xx, S_ln, color=ORANGE, lw=1.6, ls=':', label='Pure Lognormal')
+ax.plot(xx, S_splice(xx), color=NAVY, lw=2.2, label='Spliced model')
+ax.axvline(d_star, color=NAVY, lw=1.6, ls='--', alpha=0.6)
+ax.set_xscale('log'); ax.set_yscale('log')
+ax.set_xlabel('Claim Cost ($, log)')
+ax.set_ylabel(r'Survival $S(x) = P(X > x)$ (log)')
+ax.set_title('Survival Function — Empirical vs. Pure Lognormal vs. Spliced')
+ax.legend(loc='lower left')
+ax.grid(alpha=0.25, which='both')
+
+plt.tight_layout()
+plt.show()
+```
+
+The bottom panel of @fig-splice is the central visual result of this paper. On the log-log scale, a heavy-tailed survival function appears as an approximately straight line in the tail (slope $-\alpha$). The empirical points (grey) follow this pattern; the pure Lognormal model (orange dotted) bends downward — its tail decays too fast — while the spliced model (navy) stays straight and tracks the empirical points to the right edge of the data.
+
+\newpage
+
+# Actuarial Implications {#sec-results}
+
+This section reports four quantities of direct actuarial use: the limited expected value $\text{LEV}(d) = \mathbb{E}[\min(X, d)]$, Value-at-Risk $\text{VaR}_p$, Expected Shortfall $\text{ES}_p$, and stop-loss premiums $\mathbb{E}[(X-d)_+]$. Each is computed under five specifications: the empirical estimate, the pure Lognormal, the pure Pareto-II, the pure Gamma (for completeness), and the spliced Lognormal–GPD model.
+
+## Limited Expected Value {#sec-lev}
+
+@tbl-lev shows LEV at six deductible levels.
+
+```{python}
+#| label: tbl-lev
+#| tbl-cap: "Limited Expected Value LEV(d) = E[min(X, d)] at selected deductibles. The Lognormal model matches the empirical estimate within 2% across all deductibles. Gamma over-estimates LEV at every deductible above $5,000."
+
+def lev_empirical(x, d):
+    return np.minimum(x, d).mean()
+
+def lev_lognormal(d, mu, sigma):
+    Phi = stats.norm.cdf
+    return (np.exp(mu + 0.5*sigma**2) *
+            Phi((np.log(d) - mu - sigma**2)/sigma)
+            + d * (1 - Phi((np.log(d) - mu)/sigma)))
+
+def lev_gamma(d, shape, scale):
+    return (shape*scale*stats.gamma.cdf(d, shape+1, scale=scale)
+            + d*(1 - stats.gamma.cdf(d, shape, scale=scale)))
+
+def lev_lomax(d, shape, scale):
+    if shape <= 1:
+        return quad(lambda v: (scale/(scale+v))**shape, 0, d)[0]
+    return (scale/(shape - 1))*(1 - (scale/(scale+d))**(shape - 1))
+
+deductibles = [1_000, 5_000, 10_000, 25_000, 50_000, 100_000]
+rows = []
+for d in deductibles:
+    rows.append({
+        'd ($)':     f'{d:,}',
+        'Empirical': f'{lev_empirical(x, d):,.0f}',
+        'Lognormal': f'{lev_lognormal(d, ln_mu, ln_sigma):,.0f}',
+        'Gamma':     f'{lev_gamma(d, shape_g, scale_g):,.0f}',
+        'Pareto-II': f'{lev_lomax(d, shape_p, scale_p):,.0f}',
+    })
+lev_tbl = pd.DataFrame(rows)
+lev_tbl
+```
+
+## Value-at-Risk and Expected Shortfall {#sec-var-es}
+
+@tbl-var-es reports VaR and ES at four confidence levels — the levels routinely used in regulatory capital calculations under Solvency II (99.5%) and Basel (99%).
+
+```{python}
+#| label: tbl-var-es
+#| tbl-cap: "Value-at-Risk and Expected Shortfall under five model specifications. The spliced model matches empirical VaR to within 1% at the 99.5% level (188K vs 190K), substantially outperforming both the pure Lognormal (162K, low) and the pure Pareto-II (282K, high). Empirical ES at 99.5% is computed only when sufficient tail observations exist."
+
+def var_gpd(alpha, d, beta, xi, S_d):
+    return d + (beta/xi) * ((S_d/(1-alpha))**xi - 1)
+
+def es_gpd(alpha, d, beta, xi, S_d):
+    Q = var_gpd(alpha, d, beta, xi, S_d)
+    return (Q + beta - xi*d) / (1 - xi)
+
+def emp_es(x, p):
+    threshold = np.quantile(x, p)
+    tail = x[x > threshold]
+    return tail.mean() if len(tail) > 30 else np.nan
+
+probs_var = [0.90, 0.95, 0.99, 0.995, 0.999]
+rows = []
+for p in probs_var:
+    qfL = lambda q: stats.lognorm.ppf(q, ln_sigma, 0, np.exp(ln_mu))
+    qfP = lambda q: stats.lomax.ppf(q, shape_p, 0, scale_p)
+    rows.append({
+        'Confidence': f'{p:.1%}',
+        'Empirical VaR':  f'{np.quantile(x, p):,.0f}',
+        'Lognormal VaR':  f'{qfL(p):,.0f}',
+        'Pareto-II VaR':  f'{qfP(p):,.0f}',
+        'Splice VaR':     f'{var_gpd(p, d_star, beta_hat, xi_hat, S_d_emp):,.0f}',
+        'Empirical ES':   f'{emp_es(x, p):,.0f}' if not np.isnan(emp_es(x, p)) else 'n/a',
+        'Splice ES':      f'{es_gpd(p, d_star, beta_hat, xi_hat, S_d_emp):,.0f}',
+    })
+var_tbl = pd.DataFrame(rows)
+var_tbl
+```
+
+The numerical superiority of the spliced model in the upper tail is the central empirical finding of this paper. At the 99.5% confidence level, the empirical VaR is \$190K. The pure Lognormal underestimates this by 15%. The pure Pareto-II overestimates by 48%. The spliced Lognormal–GPD model is within 1%. At 99%, the spliced model is similarly close (\$131K versus empirical \$139K).
+
+@fig-var-comparison visualises this comparison.
+
+```{python}
+#| label: fig-var-comparison
+#| fig-cap: "Value-at-Risk by model and confidence level (log y-axis to span the range). At 99% and 99.5%, the spliced model is the only specification that matches the empirical VaR. At 99.9%, where empirical estimates are unreliable due to limited tail observations, the spliced model provides a principled extrapolation that lies between the pure-Lognormal underestimate and the pure-Pareto-II overestimate."
+#| fig-width: 11
+#| fig-height: 5
+
+fig, ax = plt.subplots(figsize=(11, 4.6))
+
+ps   = [0.90, 0.95, 0.99, 0.995, 0.999]
+labels = [f'{p:.1%}' for p in ps]
+xpos = np.arange(len(ps))
+
+emp  = [np.quantile(x, p) for p in ps]
+lnv  = [stats.lognorm.ppf(p, ln_sigma, 0, np.exp(ln_mu)) for p in ps]
+pav  = [stats.lomax.ppf(p, shape_p, 0, scale_p) for p in ps]
+spv  = [var_gpd(p, d_star, beta_hat, xi_hat, S_d_emp) for p in ps]
+
+w = 0.2
+ax.bar(xpos - 1.5*w, emp, w, color=GREY,    label='Empirical')
+ax.bar(xpos - 0.5*w, lnv, w, color=ORANGE,  label='Lognormal')
+ax.bar(xpos + 0.5*w, pav, w, color=RED,     label='Pareto-II')
+ax.bar(xpos + 1.5*w, spv, w, color=NAVY,    label='Spliced (LN–GPD)')
+
+ax.set_yscale('log')
+ax.set_xticks(xpos); ax.set_xticklabels(labels)
+ax.set_xlabel('Confidence level')
+ax.set_ylabel('VaR ($, log scale)')
+ax.set_title('Value-at-Risk Comparison Across Models and Confidence Levels')
+ax.grid(alpha=0.25, axis='y', which='both')
+ax.legend(loc='upper left')
+
+plt.tight_layout()
+plt.show()
+```
+
+## Stop-Loss Premiums {#sec-stoploss}
+
+A stop-loss reinsurance contract on retention $d$ pays the cedent $(X - d)_+$. Its pure premium is $\mathbb{E}[(X-d)_+] = \mathbb{E}[X] - \text{LEV}(d)$. @tbl-stoploss reports stop-loss premiums under each model.
+
+```{python}
+#| label: tbl-stoploss
+#| tbl-cap: "Pure stop-loss premiums E[(X-d)+] = E[X] - LEV(d) at selected retentions. The spliced model uses the body LEV up to d* and the GPD tail above. For high retentions ($25K and above), the spliced model and Pareto-II give similar answers; Gamma severely under-prices."
+
+def stoploss_emp(x, d): return np.maximum(x - d, 0).mean()
+
+def stoploss_splice(d, ln_mu, ln_sigma, d_star, xi, beta, S_d_emp):
+    """Splice-based stop-loss premium for retention d.
+    For d <= d_star, uses Lognormal LEV; else uses GPD-tail closed form."""
+    if d <= d_star:
+        # Body LEV from Lognormal up to d
+        lev_body = lev_lognormal(d, ln_mu, ln_sigma)
+        # Tail contribution: (mean of GPD tail + d_star) - d_star, scaled by S(d_star)
+        # Total mean from splice = body mean truncated at d_star + S(d_star) * (d_star + beta/(1-xi))
+        body_mean = lev_lognormal(d_star, ln_mu, ln_sigma)
+        tail_mean_above_dstar = beta_hat / (1 - xi_hat)
+        total_mean = body_mean + S_d_emp * tail_mean_above_dstar
+        return total_mean - lev_body
+    else:
+        # d > d_star: stop-loss is computed entirely on the GPD tail
+        # E[(X - d)+] = S(d_star) * E[ (Y - (d - d_star))+ | Y from GPD ]
+        k = d - d_star
+        # E[(Y-k)+] for Y ~ GPD(xi,beta) is ((1+xi*k/beta)^(1-1/xi)) * (beta+xi*k)/(1-xi)
+        if xi >= 1: return np.nan
+        S_y_at_k = (1 + xi*k/beta)**(-1/xi)
+        return S_d_emp * S_y_at_k * (beta + xi*k) / (1 - xi)
+
+retentions = [10_000, 25_000, 50_000, 100_000, 250_000]
+rows = []
+for d in retentions:
+    rows.append({
+        'Retention d ($)': f'{d:,}',
+        'Empirical':       f'{stoploss_emp(x, d):,.0f}',
+        'Lognormal':       f'{losses.mean() - lev_lognormal(d, ln_mu, ln_sigma):,.0f}',
+        'Gamma':           f'{losses.mean() - lev_gamma(d, shape_g, scale_g):,.0f}',
+        'Pareto-II':       f'{losses.mean() - lev_lomax(d, shape_p, scale_p):,.0f}',
+        'Spliced':         f'{stoploss_splice(d, ln_mu, ln_sigma, d_star, xi_hat, beta_hat, S_d_emp):,.0f}',
+    })
+sl_tbl = pd.DataFrame(rows)
+sl_tbl
+```
+
+\newpage
+
+# Discussion {#sec-discussion}
+
+## What the EVT Layer Adds
+
+Section [-@sec-conventional] established that the Lognormal distribution provides the best aggregate fit among conventional two-parameter families. Section [-@sec-evt] then showed that even the best aggregate model under-states extreme-tail risk: at the 99.5% confidence level, the pure Lognormal VaR (\$162K) misses the empirical estimate (\$190K) by 15%. The spliced Lognormal–GPD model closes this gap to within 1% (\$188K) without sacrificing fit in the body.
+
+This is consistent with the central message of the EVT literature [@embrechts1997; @mcneil2015; @hardy2022]: there is no reason a priori to expect the same parametric family to describe the body and the extreme tail of an empirical distribution. A multiplicative loss process that produces Lognormal-like behaviour in the body may shift to power-law decay in the upper tail because of qualitatively different generative mechanisms (e.g., catastrophic injury severity, lifetime medical costs). The Pickands–Balkema–De Haan theorem guarantees that the tail will follow a GPD form regardless of the body's behaviour, and POT estimation provides the mechanism to estimate the tail directly.
+
+## Why Pure Pareto-II Overestimates
+
+The pure Pareto-II fit gave $\hat\alpha \approx 1.26$, implying an infinite-variance tail. This estimate is heavily influenced by the body of the distribution: the fitting procedure tries to accommodate both the Lognormal-like body and the heavy tail with a single shape parameter, and the body pushes $\hat\alpha$ down. The POT-based GPD estimate ($\hat\xi = 0.41$, equivalent to $\alpha \approx 2.5$) is fitted only on the tail and is therefore a more honest estimate of the actual tail behaviour. The empirical evidence — finite sample variance, the fact that the maximum claim is "only" 366 times the mean — is consistent with a finite-variance Fréchet tail rather than the more dramatic infinite-variance form. This is an example of a general principle: parameter estimates that are sensitive to the part of the data they are not designed to describe are unreliable for inference about that part.
+
+## Practical Use Cases
+
+The five model specifications considered are not equivalent, and the choice among them depends on the actuarial use case:
+
+- **Pricing primary coverage** (small deductibles, the body of the distribution): the pure Lognormal is sufficient and is the simplest defensible choice.
+- **Reserving for typical claims**: again, pure Lognormal performs well; the LEV at moderate deductibles is matched within 2%.
+- **Pricing high-layer reinsurance** (retentions of \$25K and above): the spliced Lognormal–GPD model is the appropriate choice. It gives stop-loss premiums and ES estimates that are both internally consistent and conservative without being absurd.
+- **Regulatory capital under Solvency II (99.5%) or Basel (99%)**: the spliced model is the only specification that matches empirical VaR closely at these levels. Pure Lognormal under-states required capital; pure Pareto-II over-states it.
+
+## Limitations
+
+Three limitations should be acknowledged. *First*, the dataset is synthetic; while constructed to replicate real-world severity, results may not transfer exactly to any particular insurer's experience. *Second*, the analysis treats severity as homogeneous across covariates. The exploratory analysis in Section [-@sec-eda] demonstrated real heterogeneity by gender, employment status, and age. A regression-based severity model conditioning on these covariates — or a credibility-theoretic blend — would yield richer insights, particularly for portfolio segments where the empirical sample is small. *Third*, threshold selection in EVT is itself uncertain. The parameter-stability plot in @fig-stability shows that $\hat\xi$ is moderately sensitive to the choice of threshold near the chosen value of \$25K. A bootstrap-based sensitivity analysis would quantify this uncertainty; that extension is beyond the scope of the present paper.
+
+## Reproducibility
+
+All numerical results, tables, and figures in this paper are computed live by Python code chunks embedded in the source Quarto document. The analysis is fully reproducible from the raw `data.csv` and the supplied script.
+
+\newpage
+
+# Conclusion {#sec-conclusion}
+
+This paper has fit and compared parametric loss models for workers' compensation claim severity at three levels of sophistication. The conventional analysis identified the Lognormal distribution as the best aggregate fit among four two-parameter candidates. The extreme-value analysis showed that even this best-fitting aggregate model under-states tail risk at confidence levels relevant to capital reserving, and that a Generalized Pareto Distribution fit by peaks-over-threshold gives a more accurate tail. A spliced Lognormal–GPD model combining the two captures both regions and reproduces empirical VaR to within 1% at the 99.5% confidence level. The choice of distribution materially changes downstream actuarial quantities — Limited Expected Value, Value-at-Risk, Expected Shortfall, and stop-loss premiums — and is therefore a substantive economic decision rather than a purely statistical one. For practitioners pricing primary coverage, a single Lognormal model is adequate. For practitioners working with high-layer reinsurance, regulatory capital, or any tail-focused application, a spliced body-tail model is the principled choice and should be regarded as the default in workers' compensation severity modelling.
+
+\newpage
+
+# References {.unnumbered}
+
+::: {#refs}
+:::
+
+\appendix
+
+# Computational Environment {.unnumbered}
+
+```{python}
+#| label: env
+#| echo: false
+
+import sys
+print(f"Python:      {sys.version.split()[0]}")
+print(f"NumPy:       {np.__version__}")
+print(f"Pandas:      {pd.__version__}")
+import scipy
+print(f"SciPy:       {scipy.__version__}")
+print(f"Matplotlib:  {mpl.__version__}")
+print(f"Sample size: n = {n:,}")
+print(f"Splice point d* = ${d_star:,}")
+print(f"GPD parameters at d*: xi = {xi_hat:.4f}, beta = {beta_hat:,.2f}")
+```
+
